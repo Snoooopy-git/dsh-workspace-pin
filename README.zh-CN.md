@@ -154,5 +154,4 @@ Host 相关用例会自动跳过。
 
 ### DSH 插件系列
 
-- [dsh-anchored-standard](https://github.com/Snoooopy-git/dsh-anchored-standard) — 两阶段 Agent 预设
 - **dsh-workspace-pin**（本仓库）— 侧边栏工作区置顶
