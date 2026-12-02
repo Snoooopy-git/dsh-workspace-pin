@@ -2,7 +2,8 @@
 
 [English](README.md) | 简体中文
 
-把常用的项目固定在 DSH 侧边栏最前面。置顶状态存在 **Host 侧 profile**，不是某一个
+提供手动置顶功能，可以把常用的项目固定在 DSH 侧边栏最前面。
+置顶状态存在 **Host 侧 profile**，不是某一个
 浏览器的本地数据；置顶的工作区就摆在**原来的工作区列表里**，不额外复制一份列表。
 
 ![MIT](https://img.shields.io/badge/license-MIT-2f6fed.svg)
