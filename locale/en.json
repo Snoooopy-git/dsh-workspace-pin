@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Workspace pins",
+    "description": "Pins frequently used workspaces to the top of the sidebar list with Host-persisted state, in-place pinned section framing (click to expand sessions directly, hover for quick unpin), and a matching workspace_pin agent tool.",
+    "detail": "docs/DETAIL.md"
+  }
+}

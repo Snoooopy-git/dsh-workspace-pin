@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="A row moving to the top of a list">
+  <rect x="1" y="1" width="34" height="34" rx="9" fill="#2f6fed"/>
+  <g fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 27.5h12"/>
+    <path d="M18 24.5V11"/>
+    <path d="M13.6 15.4 18 11l4.4 4.4"/>
+  </g>
+</svg>

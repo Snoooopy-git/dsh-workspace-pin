@@ -1,0 +1,6 @@
+- insert:
+    - id: workspace-pin
+      name: 'dsh-workspace-pin'
+      config:
+        pinnedWorkspaceIds: []
+        groupExpanded: true
