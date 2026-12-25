@@ -8,15 +8,24 @@
 
 ![MIT](https://img.shields.io/badge/license-MIT-2f6fed.svg)
 ![DSH](https://img.shields.io/badge/DeepSeek%20Harness-0.2.2--rc.5-1f6feb.svg)
-![tests](https://img.shields.io/badge/tests-10%20passing-2ea44f.svg)
+![tests](https://img.shields.io/badge/tests-13%20passing-2ea44f.svg)
 
 ![DSH 工作区列表顶部的置顶分区](docs/preview.svg)
 
 ## 功能
 
-- **置顶状态由 Host 持久化**：`pinnedWorkspaceIds` 与 `groupExpanded` 是
-  `workspace-pin` 这个 profile 条目的 `.volatile()` 配置项，走 DSH 的 Settings /
-  ConfigEditor 管道落盘。重启 DSH、换端口、换浏览器，置顶集合和顺序都一致。
+- **配置由 Host 持久化**：`pinnedWorkspaceIds`、`groupExpanded` 与
+  `unpinnedSort` 是 `workspace-pin` 这个 profile 条目的 `.volatile()` 配置项，走
+  DSH 的 Settings / ConfigEditor 管道落盘。重启 DSH、换端口、换浏览器，置顶集合、
+  展开态与排序方式都一致。
+- **未置顶工作区按最近使用排序**：默认开启 `recent` 模式，未置顶工作区自动按最新
+  有效会话活动时间降序排列，置顶工作区则严格保持顶部与手动顺序不变。顶栏支持一键
+  切换「最近 / 手动」；在「最近」模式下手动拖拽未置顶项目会自动切为手动排序并弹出
+  可撤销提示。
+- **运行中 / 等待确认视觉提示**：工作区下有会话或子代理正在运行时，标题右侧显示
+  12px 主题蓝细线旋转微环（多会话同时运行会附带计数）；若有会话等待审批、计划审阅
+  或提问，则优先显示橙黄色呼吸脉冲点。置顶栏折叠或工作区树父节点折叠时也会自动向上
+  透出运行状态。
 - **就地形成的置顶分区**：置顶工作区上方是一条可折叠的「置顶工作区」标题栏
   （带数量），最后一个置顶工作区（含其展开的会话）下方有一条分隔线，每条置顶行
   右侧有一个淡色图钉标记。
@@ -26,8 +35,8 @@
   出现 **取消置顶** 按钮，取消后提示条可撤销。
 - **顺序持久化**：置顶会调用 `workspaces.insertBefore` 写入 Host 工作区注册表。
   插件只约束「置顶的在上、未置顶的在下」，置顶区内部仍可随意拖动排序。
-- **代理工具**：`workspace_pin`（`list` / `pin` / `unpin`）与界面共用同一套持久化
-  和排序逻辑，自动化操作与手动操作不会打架。
+- **代理工具**：`workspace_pin`（`list` / `pin` / `unpin` / `set_sort`）与界面
+  共用同一套持久化与排序逻辑，自动化操作与手动操作不会打架。
 - **降级也有兜底**：环境里没有 `configForms` 时退回浏览器 `localStorage` 并跨标签页
   同步；`0.1.x` 时期存在浏览器里的置顶会在首次加载就绪时自动迁移到 Host 配置。
 
@@ -90,20 +99,22 @@ dsh plugin --profile <name> add github:Snoooopy-git/dsh-workspace-pin
   config:
     pinnedWorkspaceIds: []   # 置顶的工作区 id，最近置顶的在前
     groupExpanded: true      # 置顶分区是否展开
+    unpinnedSort: recent     # 未置顶排序方式：recent | manual
 ```
 
 | 字段 | 类型 | 默认值 | 含义 |
 |---|---|---|---|
 | `pinnedWorkspaceIds` | `string[]` | `[]` | 置顶区里的工作区 id（有序） |
 | `groupExpanded` | `boolean` | `true` | 置顶分区是否默认展开 |
+| `unpinnedSort` | `'recent' \| 'manual'` | `'recent'` | 未置顶工作区排序方式（最近使用 / 手动） |
 
 这两个字段刻意不进 Settings 自动表单（一串 UUID 当表单没意义），由插件页面和
 侧边栏直接维护。
 
 ## 代理工具
 
-`workspace_pin` 需要 `action`（`list` / `pin` / `unpin`），目标用 `workspaceId`
-或 `path` 指定：
+`workspace_pin` 需要 `action`（`list` / `pin` / `unpin` / `set_sort`），置顶/取消置顶
+用 `workspaceId` 或 `path` 指定目标，切换排序传 `unpinnedSort`（`recent` / `manual`）：
 
 ```json
 {

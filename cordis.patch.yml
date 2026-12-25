@@ -4,3 +4,4 @@
       config:
         pinnedWorkspaceIds: []
         groupExpanded: true
+        unpinnedSort: recent

@@ -141,9 +141,13 @@ function createMockDom() {
       if (selector === '[data-sidebar-list-area]') return this.attributes.has('data-sidebar-list-area');
       if (selector === '[data-dsh-wp-group]') return this.attributes.has('data-dsh-wp-group');
       if (selector === '[data-dsh-wp-bar]') return this.attributes.has('data-dsh-wp-bar');
+      if (selector === '[data-dsh-wp-toggle]') return this.attributes.has('data-dsh-wp-toggle');
+      if (selector === '[data-dsh-wp-sort-btn]') return this.attributes.has('data-dsh-wp-sort-btn');
+      if (selector === '[data-dsh-wp-bar-activity]') return this.attributes.has('data-dsh-wp-bar-activity');
       if (selector === '[data-dsh-wp-section]') return this.attributes.has('data-dsh-wp-section');
       if (selector === '[data-dsh-wp-boundary]') return this.attributes.has('data-dsh-wp-boundary');
       if (selector === '[data-dsh-wp-pinned]') return this.attributes.has('data-dsh-wp-pinned');
+      if (selector === '[data-dsh-wp-activity]') return this.attributes.has('data-dsh-wp-activity');
       if (selector === '[data-dsh-wp-unpin-btn]') return this.attributes.has('data-dsh-wp-unpin-btn');
       if (selector === '[role="tree"]') return this.attributes.get('role') === 'tree';
       if (selector === '[data-row-key]') return this.attributes.has('data-row-key');
@@ -181,15 +185,25 @@ function createMockDom() {
       if (!this._listeners.has(type)) this._listeners.set(type, new Set());
       this._listeners.get(type).add(fn);
     }
+    removeEventListener(type, fn) {
+      this._listeners.get(type)?.delete(fn);
+    }
     dispatch(type, event = {}) {
       const ev = {
+        target: this,
         defaultPrevented: false,
         stopped: false,
+        bubbles: false,
         preventDefault() { this.defaultPrevented = true; },
         stopPropagation() { this.stopped = true; },
         ...event,
       };
-      for (const fn of this._listeners.get(type) || []) fn(ev);
+      let cur = this;
+      while (cur) {
+        for (const fn of cur._listeners.get(type) || []) fn(ev);
+        if (ev.stopped || !ev.bubbles) break;
+        cur = cur.parentNode;
+      }
       return ev;
     }
     click() {
@@ -342,6 +356,7 @@ function loadClientPlugin(options = {}) {
   // Mock workspaces service
   let wsItems = (options.workspaces || []).map((w) => ({ ...w }));
   let wsPhase = options.phase || 'ready';
+  let archivedSessionIds = [...(options.archivedSessionIds || [])];
   const wsListeners = new Set();
   const insertCalls = [];
   let rejectInsert = options.rejectInsert || false;
@@ -349,7 +364,7 @@ function loadClientPlugin(options = {}) {
 
   const workspaces = {
     list: {
-      getSnapshot: () => ({ phase: wsPhase, items: wsItems }),
+      getSnapshot: () => ({ phase: wsPhase, items: wsItems, archivedSessionIds }),
       subscribe: (fn) => { wsListeners.add(fn); return () => wsListeners.delete(fn); },
     },
     async insertBefore(id, beforeId) {
@@ -368,6 +383,44 @@ function loadClientPlugin(options = {}) {
     },
   };
 
+  // Optional mock sessions service
+  let sessionState = options.sessions === undefined
+    ? null
+    : {
+      phase: options.sessions.phase ?? 'ready',
+      ids: [...(options.sessions.ids || Object.keys(options.sessions.byId || {}))],
+      byId: structuredClone(options.sessions.byId || {}),
+      projectionsBySession: structuredClone(options.sessions.projectionsBySession || {}),
+    };
+  const sessionListeners = new Set();
+  const sessions = sessionState === null ? undefined : {
+    list: {
+      getSnapshot: () => sessionState,
+      subscribe: (fn) => { sessionListeners.add(fn); return () => sessionListeners.delete(fn); },
+    },
+  };
+
+  // Optional mock uiSession service (pendingInteractions)
+  let pendingMap = options.pendingInteractions !== undefined
+    ? new Map(Object.entries(options.pendingInteractions))
+    : null;
+  const pendingListeners = new Set();
+  const uiSession = pendingMap === null ? undefined : new Proxy({
+    pendingInteractions: {
+      getSnapshot: () => pendingMap,
+      subscribe: (fn) => { pendingListeners.add(fn); return () => pendingListeners.delete(fn); },
+    },
+  }, {
+    // Mirror Cordis 0.3.0 service-access enforcement: reading a sub-service
+    // that the plugin did not declare in `inject` throws at runtime.
+    get(target, prop, receiver) {
+      if (prop === 'sessionStatus') {
+        throw new Error('cannot get property "uiSession.sessionStatus" without inject');
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+
   // Mock configForms (Host persistence)
   let hostFormState = options.hostForm === null
     ? null
@@ -377,6 +430,7 @@ function loadClientPlugin(options = {}) {
       value: {
         pinnedWorkspaceIds: [...(options.hostForm?.pins || [])],
         groupExpanded: options.hostForm?.expanded ?? true,
+        unpinnedSort: options.hostForm?.unpinnedSort ?? 'recent',
       },
     };
   const hostFormListeners = new Set();
@@ -459,6 +513,8 @@ function loadClientPlugin(options = {}) {
   const services = {
     contextMenus,
     workspaces,
+    sessions,
+    uiSession,
     locale,
     configForms,
     uiWorkspace,
@@ -503,18 +559,36 @@ function loadClientPlugin(options = {}) {
     insertCalls,
     hostWrites,
     locale,
-    setWorkspaces(next, phase = wsPhase) {
+    setWorkspaces(next, phase = wsPhase, nextArchived = archivedSessionIds) {
       wsItems = next.map((w) => ({ ...w }));
       wsPhase = phase;
+      archivedSessionIds = [...nextArchived];
       for (const fn of wsListeners) fn();
+    },
+    getWorkspaceOrder() {
+      return wsItems.map((w) => w.workspaceId);
+    },
+    setSessions(next) {
+      sessionState = {
+        phase: next.phase ?? 'ready',
+        ids: [...(next.ids || Object.keys(next.byId || {}))],
+        byId: structuredClone(next.byId || {}),
+        projectionsBySession: structuredClone(next.projectionsBySession || {}),
+      };
+      for (const fn of sessionListeners) fn();
+    },
+    setPendingInteractions(mapObj) {
+      pendingMap = new Map(Object.entries(mapObj || {}));
+      for (const fn of pendingListeners) fn();
     },
     setRejectInsert(val) { rejectInsert = val; },
     setNoopInsert(val) { noopInsert = val; },
     setRejectHostWrite(val) { rejectHostWrite = val; },
     setRejectOpenWorkspace(val) { rejectOpenWorkspace = val; },
-    pushHostState(nextPins, nextExpanded = true) {
+    pushHostState(nextPins, nextExpanded = true, nextSort = hostFormState.value.unpinnedSort) {
       hostFormState.value.pinnedWorkspaceIds = [...nextPins];
       hostFormState.value.groupExpanded = nextExpanded;
+      hostFormState.value.unpinnedSort = nextSort;
       for (const fn of hostFormListeners) fn();
     },
     dispose() { for (const fn of cleanups.splice(0)) fn(); },
@@ -574,6 +648,8 @@ test('manifest, bilingual metadata, detail docs, and CSS syntax are valid', () =
   assert.ok(fs.existsSync(path.join(ROOT, 'icon.svg')));
   assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-settings'));
   assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-api-workspace-controller'));
+  assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-api-session-controller'));
+  assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-session'));
   assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-locale'));
 
   // Publishing metadata: the bundle must be installable as a standalone package.
@@ -817,20 +893,21 @@ test('Direct native expand in pinned zone, hover quick-unpin, bar collapse, loca
   env.win._flushRaf();
 
   const bar = listArea.querySelector('[data-dsh-wp-bar]');
-  assert.ok(bar);
+  const barToggle = listArea.querySelector('[data-dsh-wp-toggle]');
+  assert.ok(bar && barToggle);
 
   // 1. Clicking pinned workspace directly expands its own native row in place (no jump!)
   sections[0].row.click();
   assert.equal(sections[0].row.getAttribute('aria-expanded'), 'true');
 
-  // 2. Collapsing/expanding the pinned bar sets data-dsh-wp-collapsed and preserves focus on bar
-  bar.focus();
-  bar.click();
-  assert.equal(bar.getAttribute('aria-expanded'), 'false');
+  // 2. Collapsing/expanding the pinned bar sets data-dsh-wp-collapsed and preserves focus on toggle
+  barToggle.focus();
+  barToggle.click();
+  assert.equal(barToggle.getAttribute('aria-expanded'), 'false');
   assert.equal(listArea.getAttribute('data-dsh-wp-collapsed'), 'true');
-  assert.equal(env.doc.activeElement, bar, 'bar focus preserved across collapse');
-  bar.click();
-  assert.equal(bar.getAttribute('aria-expanded'), 'true');
+  assert.equal(env.doc.activeElement, barToggle, 'toggle focus preserved across collapse');
+  barToggle.click();
+  assert.equal(barToggle.getAttribute('aria-expanded'), 'true');
   assert.equal(listArea.getAttribute('data-dsh-wp-collapsed'), null);
 
   // 3. Switching locale updates bar title and quick-unpin button aria-label live
@@ -848,10 +925,221 @@ test('Direct native expand in pinned zone, hover quick-unpin, bar collapse, loca
   env.win._flushRaf();
 
   assert.deepEqual(env.hostWrites[env.hostWrites.length - 1], { field: 'pinnedWorkspaceIds', value: [] });
-  assert.equal(listArea.querySelector('[data-dsh-wp-bar]'), null, 'bar hidden when last pin removed');
+  assert.equal(bar.getAttribute('data-has-pins'), 'false', 'pinned header hides while sort toggle stays visible for 2+ workspaces');
+  assert.equal(barToggle.hidden, true);
   assert.equal(sections[0].row.getAttribute('data-dsh-wp-pinned'), null);
   assert.equal(sections[0].section.getAttribute('data-dsh-wp-boundary'), null);
 
   env.dispose();
   assert.equal(env.doc.getElementById('dsh-workspace-pin-inline'), null, 'stylesheet removed on dispose');
+});
+
+/* -------------------------------------------------------------------------- */
+/* 4. Unpinned recent-activity sorting, toggle & drag-to-manual with Undo     */
+/* -------------------------------------------------------------------------- */
+
+test('Unpinned workspaces sort by latest non-blank unarchived session activity while pinned order stays untouched', async () => {
+  const workspaces = [
+    { workspaceId: 'p1', title: 'PinOld', path: 'D:\\p1', sessionIds: ['sp1'], updatedAt: '2026-01-01T00:00:00Z' },
+    { workspaceId: 'p2', title: 'PinNew', path: 'D:\\p2', sessionIds: ['sp2'], updatedAt: '2026-01-02T00:00:00Z' },
+    { workspaceId: 'u1', title: 'Oldest', path: 'D:\\u1', sessionIds: ['s1', 's1-archived'], updatedAt: '2026-01-01T00:00:00Z' },
+    { workspaceId: 'u2', title: 'EmptyNew', path: 'D:\\u2', sessionIds: ['s2-blank'], updatedAt: '2026-06-01T00:00:00Z' },
+    { workspaceId: 'u3', title: 'MostRecent', path: 'D:\\u3', sessionIds: ['s3'], updatedAt: '2026-01-01T00:00:00Z' },
+  ];
+  const env = loadClientPlugin({
+    workspaces,
+    archivedSessionIds: ['s1-archived'],
+    hostForm: { pins: ['p1', 'p2'], expanded: true, unpinnedSort: 'recent' },
+    sessions: {
+      phase: 'pending',
+      byId: {},
+    },
+  });
+
+  // While sessions.list is still pending, unpinned workspaces are NOT reshuffled prematurely
+  env.win._flushTimers();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(env.getWorkspaceOrder(), ['p1', 'p2', 'u1', 'u2', 'u3']);
+
+  // Once sessions become ready, unpinned sort by recency (ignoring archived & blank):
+  // u3 (s3: 2026-12-20) > u2 (fallback workspace.updatedAt: 2026-06-01) > u1 (s1: 2026-02-01; s1-archived ignored)
+  // Pinned p1, p2 MUST remain in their exact pinned order even though sp2 is newer than sp1!
+  env.setSessions({
+    phase: 'ready',
+    byId: {
+      sp1: { id: 'sp1', running: false, blank: false, updatedAt: Date.parse('2026-01-10T00:00:00Z') },
+      sp2: { id: 'sp2', running: false, blank: false, updatedAt: Date.parse('2026-12-24T00:00:00Z') },
+      s1: { id: 's1', running: false, blank: false, updatedAt: Date.parse('2026-02-01T00:00:00Z') },
+      's1-archived': { id: 's1-archived', running: false, blank: false, updatedAt: Date.parse('2026-12-24T12:00:00Z') },
+      's2-blank': { id: 's2-blank', running: false, blank: true, updatedAt: Date.parse('2026-12-24T12:00:00Z') },
+      s3: { id: 's3', running: false, blank: false, updatedAt: Date.parse('2026-12-20T00:00:00Z') },
+    },
+  });
+  env.win._flushTimers();
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.deepEqual(env.getWorkspaceOrder(), ['p1', 'p2', 'u3', 'u2', 'u1']);
+
+  // New message in u1 bumps s1.updatedAt -> u1 jumps to top of unpinned block in 1 RPC, pins still untouched
+  env.insertCalls.length = 0;
+  env.setSessions({
+    phase: 'ready',
+    byId: {
+      sp1: { id: 'sp1', running: false, blank: false, updatedAt: Date.parse('2026-01-10T00:00:00Z') },
+      sp2: { id: 'sp2', running: false, blank: false, updatedAt: Date.parse('2026-12-24T00:00:00Z') },
+      s1: { id: 's1', running: false, blank: false, updatedAt: Date.parse('2026-12-24T15:00:00Z') },
+      's1-archived': { id: 's1-archived', running: false, blank: false, updatedAt: Date.parse('2026-12-24T12:00:00Z') },
+      's2-blank': { id: 's2-blank', running: false, blank: true, updatedAt: Date.parse('2026-12-24T12:00:00Z') },
+      s3: { id: 's3', running: false, blank: false, updatedAt: Date.parse('2026-12-20T00:00:00Z') },
+    },
+  });
+  env.win._flushTimers();
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.deepEqual(env.getWorkspaceOrder(), ['p1', 'p2', 'u1', 'u3', 'u2']);
+  assert.equal(env.insertCalls.length, 1, 'promoting one unpinned workspace requires only one insertBefore RPC');
+  env.dispose();
+});
+
+test('Sort toggle button switches modes, and dragging an unpinned workspace auto-switches to manual with Undo', async () => {
+  const workspaces = [
+    { workspaceId: 'p1', title: 'Pinned', path: 'D:\\p1', sessionIds: [] },
+    { workspaceId: 'u1', title: 'First', path: 'D:\\u1', sessionIds: ['s1'] },
+    { workspaceId: 'u2', title: 'Second', path: 'D:\\u2', sessionIds: ['s2'] },
+  ];
+  const env = loadClientPlugin({
+    workspaces,
+    hostForm: { pins: ['p1'], expanded: true, unpinnedSort: 'recent' },
+    sessions: {
+      phase: 'ready',
+      byId: {
+        s1: { id: 's1', running: false, blank: false, updatedAt: 2000 },
+        s2: { id: 's2', running: false, blank: false, updatedAt: 1000 },
+      },
+    },
+  });
+  const { listArea, sections } = mountWorkspaceTreeDom(env.doc, workspaces);
+  env.win._flushRaf();
+
+  const sortBtn = listArea.querySelector('[data-dsh-wp-sort-btn]');
+  assert.ok(sortBtn);
+  assert.equal(sortBtn.getAttribute('data-dsh-wp-sort-btn'), 'recent');
+
+  // 1. Clicking sort toggle switches recent -> manual -> recent and persists via Host config
+  sortBtn.click();
+  await new Promise((r) => setTimeout(r, 20));
+  env.win._flushRaf();
+  assert.deepEqual(env.hostWrites[env.hostWrites.length - 1], { field: 'unpinnedSort', value: 'manual' });
+  assert.equal(sortBtn.getAttribute('data-dsh-wp-sort-btn'), 'manual');
+
+  sortBtn.click();
+  await new Promise((r) => setTimeout(r, 20));
+  env.win._flushRaf();
+  assert.deepEqual(env.hostWrites[env.hostWrites.length - 1], { field: 'unpinnedSort', value: 'recent' });
+  assert.equal(sortBtn.getAttribute('data-dsh-wp-sort-btn'), 'recent');
+
+  // 2. Simulate user dragging unpinned u2 above u1 while in recent mode
+  sections[2].row.dispatch('dragstart', { bubbles: true });
+  // Host applies the user's drop (u2 moved before u1)
+  env.setWorkspaces([workspaces[0], workspaces[2], workspaces[1]]);
+  sections[2].row.dispatch('dragend', { bubbles: true });
+  await new Promise((r) => setTimeout(r, 20));
+  env.win._flushRaf();
+
+  assert.equal(sortBtn.getAttribute('data-dsh-wp-sort-btn'), 'manual', 'drag auto-switched unpinned sort to manual');
+  assert.deepEqual(env.getWorkspaceOrder(), ['p1', 'u2', 'u1'], 'user manual drop preserved');
+  const notice = env.notifications[env.notifications.length - 1];
+  assert.ok(notice && notice.success === true && notice.action, 'auto-switch raises Undo toast');
+
+  // 3. Clicking Undo restores recent mode and re-sorts u1 back ahead of u2
+  await notice.action.run();
+  env.win._flushRaf();
+  assert.equal(sortBtn.getAttribute('data-dsh-wp-sort-btn'), 'recent');
+  assert.deepEqual(env.getWorkspaceOrder(), ['p1', 'u1', 'u2']);
+
+  env.dispose();
+});
+
+/* -------------------------------------------------------------------------- */
+/* 5. Live running spinner, waiting amber dot, subagents & bubbling           */
+/* -------------------------------------------------------------------------- */
+
+test('Workspace rows show running spinner, multi-session count, waiting amber dot, and bubble when collapsed', () => {
+  const workspaces = [
+    { workspaceId: 'p1', title: 'PinnedRun', path: 'D:\\p1', sessionIds: ['s-pin'] },
+    { workspaceId: 'u1', title: 'MultiRun', path: 'D:\\u1', sessionIds: ['s-run1', 's-run2'] },
+    { workspaceId: 'u2', title: 'WaitAndRun', path: 'D:\\u2', sessionIds: ['s-wait'] },
+    { workspaceId: 'u3', title: 'SubagentRun', path: 'D:\\u3', sessionIds: ['s-parent'] },
+    { workspaceId: 'parent', title: 'Parent', path: 'D:\\tree', sessionIds: [] },
+    { workspaceId: 'child', title: 'Child', path: 'D:\\tree\\sub', sessionIds: ['s-child'] },
+  ];
+  const env = loadClientPlugin({
+    workspaces,
+    hostForm: { pins: ['p1'], expanded: true, unpinnedSort: 'manual' },
+    sessions: {
+      phase: 'ready',
+      byId: {
+        's-pin': { id: 's-pin', running: true, blank: false, updatedAt: 5000 },
+        's-run1': { id: 's-run1', running: true, blank: false, updatedAt: 4000 },
+        's-run2': { id: 's-run2', running: true, blank: false, updatedAt: 3000 },
+        's-wait': { id: 's-wait', running: true, blank: false, updatedAt: 2000 },
+        's-parent': { id: 's-parent', running: false, blank: false, updatedAt: 1000 },
+        's-sub': { id: 's-sub', running: true, blank: false, updatedAt: 1000 },
+        's-child': { id: 's-child', running: true, blank: false, updatedAt: 1000 },
+      },
+      projectionsBySession: {
+        's-parent': { values: { subagentCatalog: [{ id: 's-sub' }] } },
+      },
+    },
+    pendingInteractions: {
+      's-wait': { key: 'req-1', kind: 'approval', sessionId: 's-wait' },
+    },
+  });
+
+  // Mount DOM omitting hidden nested 'child' (parent is collapsed)
+  const visibleWorkspaces = workspaces.filter((w) => w.workspaceId !== 'child');
+  const { listArea, sections } = mountWorkspaceTreeDom(env.doc, visibleWorkspaces, { parent: false });
+  env.win._flushRaf();
+
+  // p1: pinned + running -> spinner badge sits BEFORE unpin button
+  const p1Badge = sections[0].row.querySelector('[data-dsh-wp-activity]');
+  const p1Unpin = sections[0].row.querySelector('[data-dsh-wp-unpin-btn]');
+  assert.ok(p1Badge && p1Badge.getAttribute('data-dsh-wp-activity') === 'running');
+  assert.ok(p1Badge.querySelector('.dsh-wp-spinner'));
+  assert.ok(sections[0].row.children.indexOf(p1Badge) < sections[0].row.children.indexOf(p1Unpin));
+
+  // u1: 2 running sessions -> spinner + count "2"
+  const u1Badge = sections[1].row.querySelector('[data-dsh-wp-activity]');
+  assert.equal(u1Badge.getAttribute('data-dsh-wp-activity'), 'running');
+  assert.equal(u1Badge.querySelector('.dsh-wp-activity-count').textContent, '2');
+
+  // u2: waiting approval outranks running -> amber pulsing dot
+  const u2Badge = sections[2].row.querySelector('[data-dsh-wp-activity]');
+  assert.equal(u2Badge.getAttribute('data-dsh-wp-activity'), 'waiting');
+  assert.ok(u2Badge.querySelector('.dsh-wp-wait-dot'));
+
+  // u3: parent idle, subagent running -> running spinner
+  const u3Badge = sections[3].row.querySelector('[data-dsh-wp-activity]');
+  assert.equal(u3Badge.getAttribute('data-dsh-wp-activity'), 'running');
+
+  // parent (collapsed in tree mode): bubbles hidden running child
+  const parentBadge = sections[4].row.querySelector('[data-dsh-wp-activity]');
+  assert.ok(parentBadge && parentBadge.getAttribute('data-dsh-wp-activity') === 'running');
+
+  // Collapsing the pinned bar surfaces running spinner on the bar itself
+  const barToggle = listArea.querySelector('[data-dsh-wp-toggle]');
+  const barActivity = listArea.querySelector('[data-dsh-wp-bar-activity]');
+  assert.equal(barActivity.hidden, true, 'bar activity hidden while pinned section is expanded');
+  barToggle.click();
+  assert.equal(barActivity.hidden, false, 'bar activity visible when pinned section collapsed with running pin');
+  assert.equal(barActivity.getAttribute('data-dsh-wp-bar-activity'), 'running');
+
+  // Stopping all sessions clears every indicator cleanly
+  env.setPendingInteractions({});
+  env.setSessions({ phase: 'ready', byId: {} });
+  env.win._flushRaf();
+  assert.equal(listArea.querySelector('[data-dsh-wp-activity]'), null, 'all row indicators removed when idle');
+  assert.equal(barActivity.hidden, true, 'bar activity hidden when idle');
+
+  env.dispose();
 });

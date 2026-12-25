@@ -69,21 +69,24 @@ if (schemasteryUrl === undefined) {
   const hostMod = await import(pathToFileURL(path.join(ROOT, 'index.js')).href);
 
 
-test('Host Config declares volatile pinnedWorkspaceIds and groupExpanded fields', () => {
+test('Host Config declares volatile pinnedWorkspaceIds, groupExpanded, and unpinnedSort fields', () => {
   const schema = hostMod.Config;
   assert.ok(schema && typeof schema.toJSON === 'function', 'Config must be a Schemastery schema');
   assert.equal(schema.type, 'object');
   assert.equal(schema.dict.pinnedWorkspaceIds.meta.volatile, true);
   assert.equal(schema.dict.groupExpanded.meta.volatile, true);
+  assert.equal(schema.dict.unpinnedSort.meta.volatile, true);
   const defaults = schema({});
   assert.equal(typeof defaults.pinnedWorkspaceIds.get, 'function');
   assert.equal(typeof defaults.groupExpanded.get, 'function');
+  assert.equal(typeof defaults.unpinnedSort.get, 'function');
   assert.deepEqual(defaults.pinnedWorkspaceIds.get(), []);
   assert.equal(defaults.groupExpanded.get(), true);
+  assert.equal(defaults.unpinnedSort.get(), 'recent');
 });
 
 test('Host apply registers settings presentation policy and workspace_pin agent tool', async () => {
-  let storedConfig = { pinnedWorkspaceIds: [], groupExpanded: true };
+  let storedConfig = { pinnedWorkspaceIds: [], groupExpanded: true, unpinnedSort: 'recent' };
   let workspaces = [
     { id: 'w1', title: 'Alpha', path: 'D:\\Projects\\Alpha' },
     { id: 'w2', title: 'Beta', path: 'D:\\Projects\\Beta' },
@@ -141,6 +144,7 @@ test('Host apply registers settings presentation policy and workspace_pin agent 
   const volatileConfig = {
     pinnedWorkspaceIds: { get: () => storedConfig.pinnedWorkspaceIds },
     groupExpanded: { get: () => storedConfig.groupExpanded },
+    unpinnedSort: { get: () => storedConfig.unpinnedSort },
   };
 
   hostMod.apply(ctx, volatileConfig);
@@ -155,10 +159,12 @@ test('Host apply registers settings presentation policy and workspace_pin agent 
   const list0 = await tool.execute({ action: 'list' });
   assert.deepEqual(list0.pinned, []);
   assert.equal(list0.groupExpanded, true);
+  assert.equal(list0.unpinnedSort, 'recent');
 
   // 2. pin by Windows case-insensitive path
   const pinRes = await tool.execute({ action: 'pin', path: 'd:/projects/gamma/' });
   assert.equal(pinRes.changed, true);
+  assert.equal(pinRes.unpinnedSort, 'recent');
   assert.deepEqual(storedConfig.pinnedWorkspaceIds, ['w3']);
   assert.deepEqual(workspaces.map((w) => w.id), ['w3', 'w1', 'w2']);
 
@@ -173,7 +179,16 @@ test('Host apply registers settings presentation policy and workspace_pin agent 
   assert.equal(unpinRes.changed, true);
   assert.deepEqual(storedConfig.pinnedWorkspaceIds, []);
 
-  // 5. missing workspace throws clear error
+  // 5. set_sort switches and persists unpinnedSort
+  const sortRes1 = await tool.execute({ action: 'set_sort', unpinnedSort: 'manual' });
+  assert.equal(sortRes1.changed, true);
+  assert.equal(sortRes1.unpinnedSort, 'manual');
+  assert.equal(storedConfig.unpinnedSort, 'manual');
+  const sortRes2 = await tool.execute({ action: 'set_sort', unpinnedSort: 'manual' });
+  assert.equal(sortRes2.changed, false);
+  await assert.rejects(() => tool.execute({ action: 'set_sort', unpinnedSort: 'invalid' }), /unpinnedSort/);
+
+  // 6. missing workspace throws clear error
   await assert.rejects(() => tool.execute({ action: 'pin', workspaceId: 'does-not-exist' }), /Workspace not found/);
 });
 }

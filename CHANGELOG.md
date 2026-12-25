@@ -3,6 +3,40 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.1.0 — 2026-12-24
+
+### Added
+
+- **Recent-activity sorting for unpinned workspaces**: new Host-persisted volatile
+  config field `unpinnedSort` (`'recent' | 'manual'`, defaults to `'recent'`).
+  Pinned workspaces keep their user-defined order at the top while unpinned
+  workspaces automatically sort by their latest non-blank, unarchived session
+  activity (falling back to workspace timestamps).
+- **One-click sort toggle & drag-to-manual fallback**: compact sort toggle button
+  in the sidebar bar (`Recent` / `Manual`). Dragging an unpinned workspace while
+  in `recent` mode automatically switches to `manual` order and raises an
+  **Undo** notification.
+- **Live running & waiting-for-input workspace indicators**:
+  - Active workspaces with running sessions or running subagents display a compact
+    12px spinning ring (`--dsw-alias-state-business-primary`) with a count badge
+    when 2+ sessions run simultaneously.
+  - Workspaces with a session waiting for user input (approval, plan review, or
+    question) display an amber pulsing dot (`--dsw-alias-state-warn-primary`) with
+    higher priority than running.
+  - Activity bubbles up to the collapsed **Pinned workspaces** header bar and to
+    collapsed parent workspaces in **Workspace Tree** mode.
+  - Respects `prefers-reduced-motion: reduce`.
+- Extended `workspace_pin` agent tool with `action: "set_sort"` and `unpinnedSort`
+  reporting.
+
+### Fixed
+
+- Removed an undeclared `uiSession.sessionStatus` read that threw in DSH 0.3.0's
+  Cordis runtime (`cannot get property "uiSession.sessionStatus" without
+  inject`), which prevented the client plugin from activating and hid the
+  pinned header. Running state is now derived directly from the live
+  `sessions.list.byId[id].running` flag maintained by the Session controller.
+
 ## 1.0.0 — 2026-12-02
 
 First public release.

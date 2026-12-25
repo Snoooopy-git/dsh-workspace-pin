@@ -9,16 +9,28 @@ in sync.
 
 ![MIT](https://img.shields.io/badge/license-MIT-2f6fed.svg)
 ![DSH](https://img.shields.io/badge/DeepSeek%20Harness-0.2.2--rc.5-1f6feb.svg)
-![tests](https://img.shields.io/badge/tests-10%20passing-2ea44f.svg)
+![tests](https://img.shields.io/badge/tests-13%20passing-2ea44f.svg)
 
 ![A pinned section at the top of the DSH workspace list](docs/preview.svg)
 
 ## Features
 
-- **Host-persisted pins** — `pinnedWorkspaceIds` and `groupExpanded` are
-  `.volatile()` fields of the `workspace-pin` profile entry, saved through DSH's
-  Settings / ConfigEditor pipeline. Restart DSH, switch ports, or open another
-  browser: the pinned set and ordering stay identical.
+- **Host-persisted state** — `pinnedWorkspaceIds`, `groupExpanded`, and
+  `unpinnedSort` are `.volatile()` fields of the `workspace-pin` profile entry,
+  saved through DSH's Settings / ConfigEditor pipeline. Restart DSH, switch
+  ports, or open another browser: pins, group state, and sort mode stay identical.
+- **Recent-activity sorting for unpinned workspaces** — unpinned workspaces
+  automatically sort by their most recently active non-blank, unarchived session
+  (default `recent`), while pinned workspaces keep their exact manual order at
+  the top. Toggle **Recent / Manual** in one click from the sidebar bar; dragging
+  an unpinned workspace in `recent` mode automatically switches to `manual` order
+  with an **Undo** notice.
+- **Live running & waiting indicators** — workspaces with running sessions or
+  subagents display a 12px spinning ring (plus a count badge when 2+ sessions
+  run together); workspaces waiting for user approval, plan review, or answers
+  show an amber pulsing dot with higher priority. Status also bubbles to the
+  collapsed **Pinned workspaces** bar and to collapsed parent workspaces in
+  Workspace Tree mode.
 - **In-place pinned section** — a compact collapsible **Pinned workspaces** bar
   with a live count sits above the pinned workspaces, a divider separates the last
   pinned workspace (including its expanded sessions) from regular workspaces, and
@@ -33,8 +45,8 @@ in sync.
   written to the Host workspace registry. Only membership is enforced: pinned
   rows stay above unpinned ones, while you can still drag pinned rows freely
   within the pinned block.
-- **Agent tool** — `workspace_pin` (`list` / `pin` / `unpin`) shares the same
-  persistence and ordering code, so automation and the UI never disagree.
+- **Agent tool** — `workspace_pin` (`list` / `pin` / `unpin` / `set_sort`) shares
+  the same persistence and ordering code, so automation and the UI never disagree.
 - **Graceful fallbacks** — a deployment without `configForms` falls back to
   browser `localStorage` with cross-tab `storage` sync; `0.1.x` browser-local
   pins are migrated into Host config once, on first ready load.
@@ -104,20 +116,23 @@ hover cards, and the context menu all keep working.
   config:
     pinnedWorkspaceIds: []   # ordered Workspace ids, newest pin first
     groupExpanded: true      # pinned section expansion
+    unpinnedSort: recent     # unpinned order: "recent" | "manual"
 ```
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `pinnedWorkspaceIds` | `string[]` | `[]` | Ordered Workspace ids in the pinned block |
 | `groupExpanded` | `boolean` | `true` | Whether the pinned section starts expanded |
+| `unpinnedSort` | `'recent' \| 'manual'` | `'recent'` | Sort order for unpinned workspaces |
 
 Both fields are hidden from the auto-generated Settings form on purpose (a raw
 UUID array is not a useful form); the plugin page and sidebar manage them.
 
 ## Agent tool
 
-`workspace_pin` accepts `action` (`list` / `pin` / `unpin`) and either
-`workspaceId` or `path` for the target:
+`workspace_pin` accepts `action` (`list` / `pin` / `unpin` / `set_sort`), either
+`workspaceId` or `path` for pin/unpin, and `unpinnedSort` (`recent` / `manual`)
+for `set_sort`:
 
 ```json
 {

@@ -1,10 +1,11 @@
 /**
  * Host half of the workspace pin bundle.
  *
- * Owns durable plugin configuration (`pinnedWorkspaceIds` and `groupExpanded`)
- * persisted in the active profile via DSH's volatile Config & Settings pipeline,
- * so pin membership and sidebar group state survive desktop restarts, port
- * changes, and synchronize across every connected browser.
+ * Owns durable plugin configuration (`pinnedWorkspaceIds`, `groupExpanded`, and
+ * `unpinnedSort`) persisted in the active profile via DSH's volatile Config &
+ * Settings pipeline, so pin membership, sidebar group state, and unpinned sort
+ * mode survive desktop restarts, port changes, and synchronize across every
+ * connected browser.
  *
  * Also exposes a matching `workspace_pin` agent tool backed by the same Host
  * persistence and `workspaceRegistry` ordering logic.
@@ -17,7 +18,7 @@ const ENTRY_ID = 'workspace-pin';
 
 /**
  * Live plugin configuration persisted in the active profile.
- * Both fields are `.volatile()` so edits apply in place without restarting the
+ * All fields are `.volatile()` so edits apply in place without restarting the
  * plugin and propagate immediately to connected browsers via `configForms`.
  */
 export const Config = z.object({
@@ -25,7 +26,18 @@ export const Config = z.object({
     .description('Workspace IDs pinned to the top of the sidebar list.'),
   groupExpanded: z.boolean().default(true).volatile()
     .description('Whether the pinned workspaces group in the sidebar starts expanded.'),
+  unpinnedSort: z.union(['recent', 'manual']).default('recent').volatile()
+    .description('Sort mode for unpinned workspaces: "recent" (most recently used first) or "manual".'),
 });
+
+/**
+ * Normalize an unpinned sort mode to `'recent'` or `'manual'`.
+ * @param {unknown} raw
+ * @returns {'recent' | 'manual'}
+ */
+function normalizeSort(raw) {
+  return raw === 'manual' ? 'manual' : 'recent';
+}
 
 /**
  * Deduplicate and sanitize an array of Workspace ids.
@@ -89,7 +101,7 @@ function isPlainObject(value) {
 
 /**
  * @param {import('@deepseek-ai/cordis').Context} ctx
- * @param {{ pinnedWorkspaceIds?: { get?: () => unknown } | string[]; groupExpanded?: { get?: () => unknown } | boolean }} config
+ * @param {{ pinnedWorkspaceIds?: { get?: () => unknown } | string[]; groupExpanded?: { get?: () => unknown } | boolean; unpinnedSort?: { get?: () => unknown } | 'recent' | 'manual' }} config
  */
 export function apply(ctx, config) {
   const readPins = () => {
@@ -104,28 +116,49 @@ export function apply(ctx, config) {
     return raw !== false;
   };
 
+  const readUnpinnedSort = () => {
+    const field = config?.unpinnedSort;
+    const raw = field !== undefined && typeof field.get === 'function' ? field.get() : field;
+    return normalizeSort(raw);
+  };
+
   /**
-   * Persist updated pin ids into the active profile through the official
-   * ConfigEditor (falling back to SettingsForms if present).
-   * @param {string[]} nextPins
+   * Persist partial plugin config updates into the active profile through the
+   * official ConfigEditor (falling back to SettingsForms if present).
+   * @param {Record<string, unknown>} patch
    */
-  async function persistPins(nextPins) {
-    const sanitized = normalizePins(nextPins);
+  async function persistPatch(patch) {
     const entry = ctx.fiber?.entry;
     const editor = ctx.get('configEditor');
     if (entry !== undefined && editor !== undefined && typeof editor.edit === 'function') {
       await editor.edit(entry, (current) => ({
         ...(isPlainObject(current) ? current : {}),
-        pinnedWorkspaceIds: sanitized,
+        ...patch,
       }));
       return;
     }
     const settings = ctx.get('settings');
     if (settings !== undefined && typeof settings.update === 'function') {
-      await settings.update(ENTRY_ID, { pinnedWorkspaceIds: sanitized });
+      await settings.update(ENTRY_ID, patch);
       return;
     }
     throw new Error('Workspace pin configuration cannot be persisted in this profile');
+  }
+
+  /**
+   * Persist updated pin ids into the active profile.
+   * @param {string[]} nextPins
+   */
+  async function persistPins(nextPins) {
+    await persistPatch({ pinnedWorkspaceIds: normalizePins(nextPins) });
+  }
+
+  /**
+   * Persist updated unpinned sort mode into the active profile.
+   * @param {'recent' | 'manual'} nextSort
+   */
+  async function persistUnpinnedSort(nextSort) {
+    await persistPatch({ unpinnedSort: normalizeSort(nextSort) });
   }
 
   /**
@@ -202,13 +235,13 @@ export function apply(ctx, config) {
     if (typeof innerCtx.tools?.register !== 'function') return;
     innerCtx.effect(() => innerCtx.tools.register(defineTool({
       name: 'workspace_pin',
-      description: 'List, pin, or unpin workspaces in the sidebar pinned group and durable workspace order.',
+      description: 'List, pin, or unpin workspaces in the sidebar pinned group, or configure unpinned workspace sort mode (recent or manual).',
       parameters: {
         action: {
           type: 'string',
           required: true,
-          enum: ['list', 'pin', 'unpin'],
-          description: 'Operation to perform: list pinned workspaces, pin one, or unpin one.',
+          enum: ['list', 'pin', 'unpin', 'set_sort'],
+          description: 'Operation to perform: list pinned workspaces, pin one, unpin one, or set unpinned workspace sort mode.',
         },
         workspaceId: {
           type: 'string',
@@ -218,6 +251,11 @@ export function apply(ctx, config) {
           type: 'string',
           description: 'Target workspace directory path (alternative to workspaceId for pin/unpin).',
         },
+        unpinnedSort: {
+          type: 'string',
+          enum: ['recent', 'manual'],
+          description: 'Sort order for unpinned workspaces (required when action is "set_sort").',
+        },
       },
       output: {
         schema: {
@@ -226,6 +264,7 @@ export function apply(ctx, config) {
             action: { type: 'string' },
             changed: { type: 'boolean' },
             groupExpanded: { type: 'boolean' },
+            unpinnedSort: { type: 'string', enum: ['recent', 'manual'] },
             pinned: {
               type: 'array',
               items: {
@@ -260,7 +299,26 @@ export function apply(ctx, config) {
             action: 'list',
             changed: false,
             groupExpanded: readExpanded(),
+            unpinnedSort: readUnpinnedSort(),
             pinned: listPinnedViews(pins),
+          };
+        }
+
+        if (args.action === 'set_sort') {
+          if (args.unpinnedSort !== 'recent' && args.unpinnedSort !== 'manual') {
+            throw new Error('unpinnedSort must be "recent" or "manual"');
+          }
+          const currentSort = readUnpinnedSort();
+          const changed = currentSort !== args.unpinnedSort;
+          if (changed) {
+            await persistUnpinnedSort(args.unpinnedSort);
+          }
+          return {
+            action: 'set_sort',
+            changed,
+            groupExpanded: readExpanded(),
+            unpinnedSort: args.unpinnedSort,
+            pinned: listPinnedViews(readPins()),
           };
         }
 
@@ -285,6 +343,7 @@ export function apply(ctx, config) {
             action: 'pin',
             changed: !alreadyPinned,
             groupExpanded: readExpanded(),
+            unpinnedSort: readUnpinnedSort(),
             pinned: listPinnedViews(nextPins),
           };
         }
@@ -299,6 +358,7 @@ export function apply(ctx, config) {
           action: 'unpin',
           changed: wasPinned,
           groupExpanded: readExpanded(),
+          unpinnedSort: readUnpinnedSort(),
           pinned: listPinnedViews(nextPins),
         };
       },
